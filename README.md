@@ -1,86 +1,63 @@
 # fastify-orama
 
-![Continuous Integration](https://github.com/mateonunez/fastify-orama/workflows/ci/badge.svg)
+Add full-text search to Fastify with [Orama](https://oramasearch.com/).
 
-[Orama](https://oramasearch.com/) plugin for Fastify.
+[Search a quote](#example) · [Save it for later](#persistenceinfile) · [TypeScript](#typescript) · [Compatibility](#compatibility)
 
 ## Installation
 
+In an empty directory with Node.js 20 or later, run:
+
+```sh
+npm install fastify@5 fastify-orama@4
 ```
-npm install fastify-orama
-```
-
-### Compatibility
-
-| Plugin version | Fastify version | Orama version |
-|----------------|:---------------:|--------------:|
-| `^3.0.0`       |    `^5.0.0`     |      `^3.0.0` |
-| `^2.0.0`       |    `^5.0.0`     |      `^2.0.0` |
-| `^1.0.0`       |    `^4.0.0`     |      `^2.0.0` |
-
-****
 
 ## Usage
 
-This plugin adds the `orama` decorator to your Fastify application.
-The decorator exposes all the methods
-that [the Orama class exposes](https://docs.oramasearch.com/open-source/usage/create).
-
-The `options` object is passed directly to the `Orama.create` constructor,
-so it supports [all the options that Orama supports](https://docs.oramasearch.com/open-source/usage/create).
+Register the plugin with a schema. Fastify exposes the index as `app.orama`.
 
 ### Example
 
+Save this as `search.mjs`. It indexes one sentence and searches it through a Fastify route.
+
 ```js
 import Fastify from 'fastify'
-import fastifyOrama from 'fastify-orama'
+import { fastifyOrama } from 'fastify-orama'
 
 const app = Fastify()
 
-app.register(fastifyOrama, {
-  schema: {
-    quote: "string",
-    author: "string"
-  }
+await app.register(fastifyOrama, {
+  schema: { quote: 'string' }
 })
 
-app.get('/quotes/:query', async function handler (req, reply) {
-  const { params: { query } } = req
+await app.orama.insert({ quote: 'A cat sleeps on Enter.' })
 
-  const search = app.orama.search({
-    term: query,
-    properties: ["quote"]
-  })
-
-  return { quotes: search.hits }
+app.get('/quotes/:query', async (request) => {
+  const { hits } = await app.orama.search({ term: request.params.query })
+  return hits.map(hit => hit.document.quote)
 })
 
-app.listen({ port: 3000 })
+const response = await app.inject('/quotes/sleeps')
+console.log(response.body)
+await app.close()
 ```
+
+```sh
+node search.mjs
+# ["A cat sleeps on Enter."]
+```
+
+Try `/quotes/volcano` instead. You should get `[]`.
+
+`app.inject()` runs the request in process. To serve the route over HTTP, replace the last three lines with `await app.listen({ port: 3000 })` and open [localhost:3000/quotes/sleeps](http://localhost:3000/quotes/sleeps).
 
 ## Usage with data persistence
 
-This plugin supports data persistence out of the box.
-You need to pass the `persistence` option to the plugin registration!
-
-This plugin uses [
-`@oramasearch/plugin-data-persistence`](https://docs.oramasearch.com/open-source/plugins/plugin-data-persistence)
-under the hood to allow users to `load` or `persist` database instances.
-
-Turning on the `persistence` option will add the `fastify.orama.persist()` method to your Fastify application.
-You must call this method to save the database instance to the persistence layer, otherwise your data will be lost.
+The first example starts with an empty index every time. To keep documents across runs, register a persistence adapter and call `await app.orama.persist()` after writing. Closing the app alone does not save the index.
 
 ### PersistenceInFile
 
-This plugin comes with a `PersistenceInFile` class that allows you to persist your data in a file.
-If the file exists, the plugin will load the data from it when the plugin is registered.
-
-Its constructor accepts the following options:
-
-- `filePath`: The path to the file where the data will be persisted. Default: `./orama.msp`
-- `format`: The format of the file where the data will be persisted. Default: `binary`
-- `mustExistOnStart`: Whether the file must exist when the plugin is registered or not. Default: `false`. Note that if
-  the file does not exist, you must specify the `schema` option in the plugin registration.
+Save this as `save.mjs` and run it twice in the same directory. The second run searches the saved index before writing anything.
 
 ```js
 import Fastify from 'fastify'
@@ -88,182 +65,115 @@ import { fastifyOrama, PersistenceInFile } from 'fastify-orama'
 
 const app = Fastify()
 
-// The database must exists to load it in your Fastify application
-app.register(fastifyOrama, {
-  schema: {
-    quote: "string",
-    author: "string"
-  },
-  persistence: new PersistenceInFile({
-    filePath: './db.json', // Default: './orama.msp'
-    format: 'json', // Default: 'binary',
-    mustExistOnStart: true // Default: false
-  })
+await app.register(fastifyOrama, {
+  schema: { quote: 'string' },
+  persistence: new PersistenceInFile({ filePath: './quotes.msp' })
 })
 
-app.post('/quotes', function (req, reply) {
-  const { body: { author, quote } } = req
+const { hits } = await app.orama.search({ term: 'sleeps' })
 
-  fastify.orama.insert({
-    author,
-    quote
-  })
+if (hits.length === 0) {
+  await app.orama.insert({ quote: 'A cat sleeps on Enter.' })
+  await app.orama.persist()
+  console.log('Saved.')
+} else {
+  console.log(hits[0].document.quote)
+}
 
-  return { success: true }
-})
-
-app.addHook('onClose', async function persist (app) {
-  const path = await app.orama.persist()
-  app.log.info(`Database saved to ${path}`)
-})
-
-app.listen({ port: 3000 })
+await app.close()
 ```
+
+```sh
+node save.mjs
+# Saved.
+node save.mjs
+# A cat sleeps on Enter.
+```
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `filePath` | `./orama.msp` | Read and write the index here. |
+| `format` | `binary` | Use the same format to save and restore. |
+| `mustExistOnStart` | `false` | Set to `true` to fail on a missing file instead of starting from a schema. |
+
+If there is no file and you omit the schema, registration fails. If you use Orama plugins, check the [open report about restoring plugins](https://github.com/mateonunez/fastify-orama/issues/201) before relying on a snapshot.
 
 ### PersistenceInMemory
 
-This plugin comes with a `PersistenceInMemory` class that allows you to persist your data in memory.
-This adapter may be useful for testing purposes, when you need to share the same database instance between multiple
-tests.
-
-Its constructor accepts the following options:
-
-- `jsonIndex`: The stringified JSON representation of the database instance. Default: `null`
+For tests, pass the JSON snapshot from one Fastify instance to the next.
 
 ```js
 import Fastify from 'fastify'
 import { fastifyOrama, PersistenceInMemory } from 'fastify-orama'
 
-const appOne = Fastify()
-
-await appOne.register(fastifyOrama, {
-  schema: { author: 'string', quote: 'string' },
+const first = Fastify()
+await first.register(fastifyOrama, {
+  schema: { quote: 'string' },
   persistence: new PersistenceInMemory()
 })
+await first.orama.insert({ quote: 'A cat sleeps on Enter.' })
+const jsonIndex = await first.orama.persist()
+await first.close()
 
-// Do some stuff with the database
-appOne.orama.insert({
-  quote: 'Orama and Fastify are awesome together.',
-  author: 'Mateo Nunez'
+const second = Fastify()
+await second.register(fastifyOrama, {
+  persistence: new PersistenceInMemory({ jsonIndex })
 })
-
-const inMemoryDb = await appOne.orama.persist()
-
-// Close the Fastify application
-await appOne.close()
-
-
-// Create a new Fastify test case
-const appTwo = Fastify()
-await appTwo.register(fastifyOrama, {
-  persistence: new PersistenceInMemory({
-    jsonIndex: inMemoryDb // Pass the in-memory database to the new Fastify application
-  })
-})
-
-// The database is persisted between Fastify applications
-const results = appTwo.orama.search({ term: 'Mateo Nunez' })
+const { hits } = await second.orama.search({ term: 'sleeps' })
+console.log(hits[0].document.quote)
+await second.close()
 ```
 
 ### Custom persistence
 
-If you need a custom persistence layer, you can implement your own persistence class.
-To do so, you need to implement the following methods:
+Pass an object with two methods as `persistence`.
+
+- `restore()` returns an Orama database or `null` to create one from the schema.
+- `persist(db)` saves the database. Its return value becomes the result of `app.orama.persist()`.
+
+See the [file](lib/persistence/in-file.js) and [memory](lib/persistence/in-memory.js) adapters for working implementations.
+
+## Orama internals
+
+Use `oramaInternals` directly when a utility needs no database.
 
 ```js
-const customPersistance = {
-  restore: async function restore () {
-    // Restore the database instance from the persistence layer
-    // Return the database instance or null if it does not exist
-  },
+import { oramaInternals } from 'fastify-orama'
 
-  persist: async function persist (db) {
-    // Persist the database instance to the persistence layer
-    // Whatever this method returns will be passed to the `app.orama.persist()` method
-  }
-}
-
-await fastify.register(fastifyOrama, {
-  schema,
-  persistence: customPersistance
-})
+console.log(oramaInternals.uniqueId())
 ```
 
-## Orama Internals
+## TypeScript
 
-Do you need to access the [Orama internals utilities](https://docs.oramasearch.com/internals/utilities)?
-No problem!
-
-```js
-import { fastifyOrama, oramaInternals } from 'fastify-orama'
-
-const app = Fastify()
-
-// The database must exists to load it in your Fastify application
-app.register(fastifyOrama, {
-  schema: {
-    quote: "string",
-    author: "string"
-  }
-})
-
-app.get('/genId', function handler (req, reply) {
-  return { newId: oramaInternals.uniqueId() }
-})
-```
-
-## Typescript
-
-This plugin comes with Typescript support out of the box.
-Using the `withOrama` helper, you can access the `orama` decorator in your Fastify application with the correct schema.
+Use `withOrama` to carry your schema into inserts and searches.
 
 ```ts
 import Fastify from 'fastify'
-
-import { PersistenceInMemory, fastifyOrama } from 'fastify-orama'
+import { fastifyOrama } from 'fastify-orama'
 
 const app = Fastify()
+const schema = { quote: 'string' } as const
 
-const mySchema = {
-  quote: 'string',
-  author: 'string'
-} as const
+await app.register(fastifyOrama, { schema })
+const { orama } = app.withOrama<typeof schema>()
 
-await app.register(fastifyOrama, {
-  schema: mySchema,
-  persistence: new PersistenceInMemory()
-})
-
-const appWithOrama = app.withOrama<typeof mySchema>()
-const id = appWithOrama.orama.insert({ quote: 'Hello', author: 'World' })
-
-appWithOrama.get('/hello', async () => {
-
-  const {orama} = appWithOrama
-  const result = orama.search({ term: 'hello' })
-
-  return {
-    hello: result.hits
-  }
-})
+await orama.insert({ quote: 'A cat sleeps on Enter.' })
+const { hits } = await orama.search({ term: 'sleeps' })
+console.log(hits[0].document.quote)
+await app.close()
 ```
 
-Usage with `fastify-plugin`:
+Inside a Fastify plugin, call `withOrama<typeof schema>()` on the instance passed to the plugin after registering `fastify-orama` in its scope.
 
-```ts
-import fp from 'fastify-plugin'
+## Compatibility
 
-fp(function plugins(fastify) {
-  const fastifyWithOrama = fastify.withOrama<typeof mySchema>()
-
-  expectType<{
-    insert: (document: PartialSchemaDeep<TypedDocument<Orama<typeof mySchema>>>) => string,
-    search: (params: SearchParams<Orama<Schema<typeof mySchema>>, typeof mySchema>) => Results<Schema<typeof mySchema>>,
-    persist?: () => Promise<any>,
-  }>(fastifyWithOrama.orama)
-})
-```
+| fastify-orama | Fastify | Orama |
+| --- | --- | --- |
+| `^4.0.0` | `5.x` | `^3.0.5` |
+| `^3.0.0` | `^5.0.0` | `^3.0.0` |
+| `^2.0.0` | `^5.0.0` | `^2.0.0` |
+| `^1.0.0` | `^4.0.0` | `^2.0.0` |
 
 ## License
 
-fastifyOrama is licensed under the [MIT](LICENSE) license.
+[MIT](LICENSE)
